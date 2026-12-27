@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- The prototype's frame inherits this: it can show itself, and send nothing anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'self' https://api.apple-cloudkit.com https://*.icloud-content.com; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="A prototype made with Flowboard">
+<meta property="og:description" content="Open it to tap through the design.">
+<title>Prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; height: 100dvh; background: Canvas; color: CanvasText; font: 15px/1.45 -apple-system, system-ui, sans-serif; }
+  main { flex: 1; min-height: 0; display: grid; place-items: center; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+  #note { padding: 24px; max-width: 22rem; text-align: center; }
+  #note h1 { font-size: 20px; margin: 0 0 6px; }
+  #note p { margin: 0; opacity: 0.75; }
+  #note button { margin-top: 16px; min-height: 44px; padding: 0 20px; border: 0; border-radius: 22px; background: #0062cc; color: #fff; font: inherit; font-weight: 600; }
+  footer { display: flex; justify-content: space-between; gap: 16px; padding: 0 max(16px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(16px, env(safe-area-inset-left)); font-size: 13px; border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent); }
+  footer > * { padding: 8px 0; }
+  footer a { color: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div id="note" role="status"><p>Opening the prototype…</p></div>
+</main>
+<footer hidden><span>Someone’s design, made with Flowboard</span><a id="report" target="_blank" rel="noopener noreferrer">Report</a></footer>
+<noscript>This page needs JavaScript to play the prototype.</noscript>
+<script src="config.js"></script>
+<script>
+(() => {
+  const settings = window.flowboardLinks || {}, main = document.querySelector('main'), footer = document.querySelector('footer');
+
+  function say(title, text, again) {
+    const note = document.createElement('div');
+    note.id = 'note'; note.setAttribute('role', 'status');
+    const h = document.createElement('h1'), p = document.createElement('p');
+    h.textContent = title; p.textContent = text;
+    note.append(h, p);
+    if (again) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = 'Try Again'; b.onclick = () => location.reload();
+      note.append(b);
+    }
+    main.replaceChildren(note);
+  }
+  class Told extends Error { constructor(title, text, again) { super(title); this.say = [title, text, again]; } }
+
+  const gone = () => new Told('This link no longer works', 'Whoever made it has taken the prototype down. Ask them for a new link.');
+  const incomplete = () => new Told('This link isn’t complete', 'Part of it may have been cut off. Copy the whole link and try again.');
+
+  function address() {
+    const parts = location.hash.slice(1).split('.');
+    const environment = parts[0] === 'dev' ? (parts.shift(), 'development') : 'production';
+    const [id, key] = parts;
+    if (parts.length !== 2 || !/^[0-9a-f]{32}$/.test(id) || !/^[\w-]{43}$/.test(key)) throw incomplete();
+    return { environment, id, key };
+  }
+
+  async function sealed({ environment, id }) {
+    const token = (settings.tokens || {})[environment];
+    if (!token) throw new Told('Web links aren’t set up yet', 'Try this link again later.');
+    const host = settings.api || 'https://api.apple-cloudkit.com';
+    const answer = await fetch(`${host}/database/1/${settings.container}/${environment}/public/records/lookup?ckAPIToken=${encodeURIComponent(token)}`, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ records: [{ recordName: id }], desiredKeys: ['page'] }),
+    });
+    const record = ((await answer.json()).records || [])[0];
+    if (record && record.serverErrorCode === 'NOT_FOUND') throw gone();
+    const url = record && record.fields && record.fields.page && record.fields.page.value.downloadURL;
+    if (!url) throw new Error('no page');
+    const file = await fetch(url.replace('${f}', 'page'));
+    if (!file.ok) throw new Error('no file');
+    return new Uint8Array(await file.arrayBuffer());
+  }
+
+  async function opened(bytes, { id, key }) {
+    if (bytes[0] !== 1) throw new Told('This link needs a newer page', 'Load the page again in a moment.', true);
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    const secret = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    let packed;
+    try {
+      packed = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(1, 13), additionalData: new TextEncoder().encode(id) }, secret, bytes.subarray(13));
+    } catch { throw incomplete(); }
+    return new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  }
+
+  function show(html, id) {
+    const title = new DOMParser().parseFromString(html, 'text/html').title || 'Prototype';
+    document.title = title;
+    const frame = document.createElement('iframe');
+    // Its own origin, whatever is in it: no reach into this page, no forms, no taking over the tab.
+    frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+    frame.title = title;
+    frame.srcdoc = html;
+    frame.addEventListener('load', () => frame.focus(), { once: true });
+    main.replaceChildren(frame);
+    // The report names the stored page, never the key.
+    const report = document.getElementById('report');
+    if (settings.report) report.href = `${settings.report}?title=${encodeURIComponent('Report a web link')}&body=${encodeURIComponent(`Link: ${id}\n\nWhat is wrong with it:\n`)}`;
+    else report.hidden = true;
+    footer.hidden = false;
+  }
+
+  async function start() {
+    try {
+      if (!window.DecompressionStream || !(window.crypto && crypto.subtle)) {
+        throw new Told('This browser is too old', 'Open the link in an up-to-date Safari, Chrome, Edge or Firefox.');
+      }
+      const link = address();
+      show(await opened(await sealed(link), link), link.id);
+    } catch (error) {
+      if (error instanceof Told) say(...error.say);
+      else say('The prototype didn’t load', 'Check your connection and try again.', true);
+    }
+  }
+  addEventListener('hashchange', () => location.reload());
+  start();
+})();
+</script>
+</body>
+</html>
